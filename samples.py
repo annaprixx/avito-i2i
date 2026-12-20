@@ -1,11 +1,12 @@
 """Временные срезы для обучения и получения ответов."""
 import time
+from wide import make_graph
 
 import numpy as np
 import polars as pl
 
 from prepare import work, day
-from features import make_pairs, build, labels, local_queries
+from features import make_pairs, candidates, labels, local_queries
 
 
 def encode(values):
@@ -41,32 +42,30 @@ def split_history(h, catalog=None, queries=None):
     history = (user[order], item[order], clock[order], event[order].copy(), city[order])
     sizes = len(people), len(items), len(places)
     if not test:
-        return history, sizes
+        return history, sizes, people, items
     buyers = user[num:]
     anchors = np.searchsorted(items, queries['anchor_item_id'].to_numpy()).astype(np.int32)
-    return history, sizes, buyers, anchors, item[num:], city[num:], items
+    return history, sizes, buyers, anchors, item[num:], city[num:], items, people
 
 
-def make_train(h, category, region, days):
-    history, sizes = split_history(h)
+def make_train(part, category, region, d, context):
+    history, sizes, people, items = part
     n_users, n_items, n_places = sizes
-    for d in days:
-        cut = -d * day
-        buyers, anchors = local_queries(*history[:4], cut, n_users)
-        if not len(buyers):
-            continue
-        start, ids, pair, stats, place = make_pairs(*history, cut, n_users, n_items)
-        # В прошлом не знаем статус из сегодняшнего каталога.
-        active = stats[:, 3] > 0
-        empty = np.zeros(len(buyers) + 1, np.int32)
-        found, x = build(buyers, anchors, start, ids, pair, stats, place, active,
-                         n_places, category, region, empty, empty[:0])
-        y, total, visible = labels(*history[:4], cut, buyers, anchors, found, active)
-        keep = total > 0
-        if d != 1:
-            keep &= y.sum(axis=1) > 0
-        if keep.any():
-            yield d, x[keep], y[keep], total[keep], visible[keep], found[keep] >= 0
+    cut = -d * day
+    buyers, anchors = local_queries(*history[:4], cut, n_users)
+    if not len(buyers):
+        return
+    start, ids, pair, stats, place = make_pairs(*history, cut, n_users, n_items)
+    active = stats[:, 3] > 0
+    empty = np.zeros(len(buyers) + 1, np.int32)
+    found, x = candidates(buyers, anchors, start, ids, pair, stats, place, active,
+                          n_places, category, region, empty, empty[:0], people, items, context)
+    y, total, visible = labels(*history[:4], cut, buyers, anchors, found, active)
+    keep = total > 0
+    if d != 1:
+        keep &= y.sum(axis=1) > 0
+    if keep.any():
+        return x[keep], y[keep], total[keep], visible[keep], found[keep] >= 0
 
 
 def categories():
@@ -74,22 +73,29 @@ def categories():
     return sorted(int(p.stem.split('_')[1]) for p in paths)
 
 
-def training_data(days=(1, 2, 3, 4, 5, 7, 9, 12), cats=None):
-    folder = work / 'graph'
+def training_data(days=(1, 2, 3, 5, 7), cats=None):
+    folder = work / 'wide'
     folder.mkdir(exist_ok=True)
     begin = time.time()
-    for category, cat in enumerate(categories()):
+    ordered = sorted(enumerate(categories()), key=lambda c: (work / f"history_{c[1]}.parquet").stat().st_size)
+    for category, cat in ordered:
         if cats and cat not in cats:
             continue
         path = folder / f'{cat}.npz'
         if path.exists():
             continue
-        parts = by_region(pl.read_parquet(work / f'history_{cat}.parquet'))
+        all_events = pl.read_parquet(work / f'history_{cat}.parquet')
+        parts = by_region(all_events)
+        groups = {r: split_history(parts.pop(r)) for r in sorted(parts)}
         rows = []
-        for code in sorted(parts):
-            h = parts.pop(code)
-            for d, x, y, total, visible, mask in make_train(h, category, code, days):
-                rows.append((np.full(len(x), d, np.int8), x, y, total, visible, mask))
+        for d in days:
+            context = make_graph(all_events, cat, d)
+            for code, part in groups.items():
+                sample = make_train(part, category, code, d, context)
+                if sample is not None:
+                    rows.append((np.full(len(sample[0]), d, np.int8), *sample))
+            del context
+        del all_events, groups
         if not rows:
             continue
         values = [np.concatenate(a) for a in zip(*rows)]

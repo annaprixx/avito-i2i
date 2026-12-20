@@ -11,7 +11,7 @@ def main():
         if not path.is_file():
             raise FileNotFoundError(f'В папке data нет {path.name}')
     # Каждый шаг освобождает память перед следующим.
-    for script in ['prepare', 'samples', 'train', 'predict', 'check']:
+    for script in ['prepare', 'vectors', 'samples', 'train', 'predict', 'check']:
         print(f'Запуск {script}.py', flush=True)
         subprocess.run([sys.executable, '-u', f'{script}.py'], cwd=root, check=True)
 

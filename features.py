@@ -2,9 +2,11 @@
 import numpy as np
 from numba import njit
 
+from wide import global_names, vector_names, lookup, expand, similarities
+
 day = 86400
 week = 7 * day
-limit = 100
+popular_limit = 100
 
 # Порядок полей нужен и для обучения, и для проверки.
 names = [
@@ -33,6 +35,7 @@ names = [
     'people_6h', 'returns', 'buyers_day', 'chat_per_buyer', 'buyer_share', 'return_share',
     'new_people', 'recent_buyers', 'my_view_rate', 'i2i_rank', 'chat_rank', 'rate_rank'
 ]
+names += global_names + vector_names
 n_features = len(names)
 
 
@@ -147,14 +150,14 @@ def popular(stats, active, place, n_places):
         score[i] = (s[6] + 0.4 * s[7] + 0.08 * s[8] + 2 * s[10] +
                     8 * s[11] + 0.7 * s[13] + 0.015 * s[9])
     order = np.argsort(-score)
-    top = np.full((n_places + 1, limit), -1, np.int32)
+    top = np.full((n_places + 1, popular_limit), -1, np.int32)
     size = np.zeros(n_places + 1, np.int32)
     rank = np.zeros((len(stats), 2), np.int32)
     for i in order:
         if active[i]:
             for col in range(2):
                 k = place[i] if col == 0 else n_places
-                if size[k] < limit:
+                if size[k] < popular_limit:
                     top[k, size[k]] = i
                 size[k] += 1
                 rank[i, col] = size[k]
@@ -303,7 +306,8 @@ def audience(start, ids, pair, n_items):
 
 @njit(cache=True, nogil=True)
 def build(buyers, anchors, start, ids, pair, stats, place, active,
-          n_places, category, region, block_start, block_ids):
+          n_places, category, region, block_start, block_ids, extra, wide, limit):
+    position = np.full(len(stats), -1, np.int32)
     blocked = np.full(len(stats), -1, np.int32)
     offset, rows = index_items(start, ids, pair, len(stats))
     top, rank, pop = popular(stats, active, place, n_places)
@@ -374,7 +378,7 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
             priority[i] += 0.85 * interest(pair[j]) / (1 + pair[j, 0] / (1.5 * day))
         for t in range(2):
             loc = place[a] if t == 0 else n_places
-            for k in range(limit):
+            for k in range(popular_limit):
                 i = top[loc, k]
                 if i < 0:
                     break
@@ -382,6 +386,19 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
                     pool[size] = i
                     size += 1
                 priority[i] += 0.22 / (k + 3) ** 0.85
+
+        # Расширяем подборку за счёт общих интересов в других регионах.
+        for k in range(extra.shape[1]):
+            i = extra[row, k]
+            if i < 0:
+                break
+            position[i] = k
+            if k >= 65:
+                continue
+            if priority[i] == 0:
+                pool[size] = i
+                size += 1
+            priority[i] += 0.32 * wide[row,k,14] + 0.14 * wide[row,k,16] + 0.42/(k+3)**0.7
 
         # Не предлагаем опору и объявления, по которым уже писали.
         good = 0
@@ -473,6 +490,8 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
             x[113] = (z[6] + 1) / (z[5] + 4)
             x[114] = (z[8] + 1) / (z[5] + 6)
             x[115] = x[20] / (s[2] + 1)
+            if position[i] >= 0:
+                x[119:137] = wide[row, position[i]]
 
         # Место кандидата среди вариантов для того же запроса.
         for col in range(3):
@@ -485,6 +504,9 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
                     rank_pos = k + 1
                 features[row, order[k], 116+col] = rank_pos
 
+        for i in extra[row]:
+            if i >= 0:
+                position[i] = -1
         for k in range(good):
             priority[pool[k]] = 0
         for k in range(count):
@@ -523,3 +545,22 @@ def labels(user, item, time, event, cut, buyers, anchors, found, active):
             if found[row, k] == i:
                 target[row, k] = 1
     return target, total, visible
+
+
+def candidates(buyers, anchors, start, ids, pair, stats, place, active,
+               n_places, category, region, block_start, block_ids, people, products, context, limit=100):
+    if context is not None:
+        all_users, all_items, graph, vectors = context
+        users = lookup(all_users, people[buyers])
+        items = lookup(all_items, products)
+        extra, wide = expand(graph, users, items, active)
+    else:
+        extra = np.empty((len(buyers), 0), np.int32)
+        wide = np.empty((len(buyers), 0, 18), np.float32)
+
+    found, x = build(buyers, anchors, start, ids, pair, stats, place, active,
+                     n_places, category, region, block_start, block_ids, extra, wide, limit)
+    if context is not None:
+        x[:, :, 137:] = similarities(vectors, graph, users, items, buyers, anchors,
+                                      ids, pair, start, found, place)
+    return found, x

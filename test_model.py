@@ -61,6 +61,30 @@ class TestModel(unittest.TestCase):
         self.assertGreater(values[13][names.index('graph_chats')], 0)
         self.assertEqual(values[13][names.index('i2i_rank')], 1)
 
+    def test_outside_region(self):
+        # Оба покупателя смотрели товар 0 в другом регионе.
+        # Покупатель 1 также смотрел товар 1 в нашем регионе.
+        from wide import expand
+        from scipy.sparse import csr_matrix
+        mat = csr_matrix(np.array([[1, 0, 0], [1, 1, 0]], dtype=np.float32))
+        rev = mat.T.tocsr()
+        graph = (mat.indptr, mat.indices, mat.data, rev.indptr, rev.indices, rev.data,
+                 np.ones(3, np.float32), np.ones(2, np.float32))
+        user = np.array([0], np.int32)
+        local_items = np.array([1], np.int32)
+        extra, info = expand(graph, user, local_items, np.array([True]))
+        self.assertEqual(extra[0, 0], 0)
+        self.assertGreater(info[0, 0, 8], 0)
+        extra, _ = expand(graph, user, local_items, np.array([False]))
+        self.assertEqual(extra[0, 0], -1)
+
+    def test_missing_vectors(self):
+        from wide import lookup
+        keys = np.array([-100, 8, 15], np.int32)
+        raw = np.array([-110, -100, 10, 15, 20], np.int32)
+        # Для неизвестного объявления выделена отдельная нулевая строка.
+        self.assertEqual(lookup(keys, raw).tolist(), [3, 0, 3, 2, 3])
+
     def test_metric(self):
         score = np.arange(10, 0, -1).reshape(1, 10)
         hit = np.zeros((1, 10))

@@ -4,6 +4,7 @@ data/
 work/
 *.zip
 *.csv
+!answer.csv
 !answer_extra.csv
 *.parquet
 catboost_info/
