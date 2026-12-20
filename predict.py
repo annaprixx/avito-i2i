@@ -1,4 +1,5 @@
 """Рекомендации и экспорт в формате задания."""
+import argparse
 import time
 from pathlib import Path
 from threading import Lock
@@ -81,18 +82,20 @@ def predict_region(group, h, catalog, category, region, models, context):
     return pl.DataFrame({'request_id': group['request_id'], 'item_ids': rows})
 
 
-def load_models():
-    tree = lgb.Booster(model_file=str(work / 'binary.txt'))
-    ranker = lgb.Booster(model_file=str(work / 'rank.txt'))
+def load_models(folder):
+    tree = lgb.Booster(model_file=str(folder / 'binary.txt'))
+    ranker = lgb.Booster(model_file=str(folder / 'rank.txt'))
     model = CatBoost()
-    model.load_model(str(work / 'wide.cbm'))
+    model.load_model(str(folder / 'wide.cbm'))
     assert model.feature_names_ == names
     return [(tree, 1), (ranker, 2), (model, 1)]
 
 
-def predict(public_only=False):
+def predict(public_only=False, model_dir=work, output=None):
     start = time.time()
-    models = load_models()
+    models = load_models(model_dir)
+    output = Path(__file__).parent if output is None else output
+    output.mkdir(parents=True, exist_ok=True)
     sent = contacts().group_by('user_id').agg(pl.col('item_id').alias('sent'))
     queries = pl.read_parquet(work / 'queries.parquet')
     if public_only:
@@ -128,11 +131,16 @@ def predict(public_only=False):
         req = pl.read_parquet(data / f'requests{suffix}.parquet', columns=['request_id'])
         out = req.join(result, on='request_id', how='left', validate='1:1', maintain_order='left')
         assert out['item_ids'].null_count() == 0
-        path = Path(__file__).with_name(f'answer{suffix}.csv')
+        path = output / f'answer{suffix}.csv'
         tmp = path.with_suffix('.tmp')
         out.write_csv(tmp, quote_style='never', line_terminator='\n')
         tmp.replace(path)
 
 
 if __name__ == '__main__':
-    predict()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--stepik', action='store_true')
+    parser.add_argument('--models', type=Path, default=work)
+    parser.add_argument('--output', type=Path, default=Path('output'))
+    args = parser.parse_args()
+    predict(args.stepik, args.models, args.output)

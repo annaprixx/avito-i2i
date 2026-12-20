@@ -1,4 +1,5 @@
 """Векторы объявлений по действиям во всех регионах одной микрокатегории."""
+from argparse import ArgumentParser
 from time import perf_counter
 
 import numpy as np
@@ -32,7 +33,7 @@ def fit(user, item, age, event, n_users, n_items):
     return common, active, model.item_factors, model.user_factors
 
 
-def prepare_vectors():
+def prepare_vectors(vector_days=days):
     folder = work / 'vectors'
     folder.mkdir(exist_ok=True)
     start = perf_counter()
@@ -45,7 +46,7 @@ def prepare_vectors():
         u, i = u.astype(np.int32), i.astype(np.int32)
         event = h['event'].to_numpy()
         time = h['time'].to_numpy()
-        for d in days:
+        for d in vector_days:
             target = folder / f'{cat}_{d}.npz'
             if target.exists():
                 continue
@@ -64,4 +65,7 @@ def prepare_vectors():
 
 
 if __name__ == '__main__':
-    prepare_vectors()
+    parser = ArgumentParser()
+    parser.add_argument("--inference", action="store_true")
+    args = parser.parse_args()
+    prepare_vectors((0,) if args.inference else days)

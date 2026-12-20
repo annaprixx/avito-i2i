@@ -2,6 +2,7 @@
 __pycache__/
 data/
 work/
+output/
 *.zip
 *.csv
 !answer.csv

@@ -1,4 +1,5 @@
 """Проверка двух готовых CSV по исходным файлам."""
+from argparse import ArgumentParser
 from pathlib import Path
 
 import polars as pl
@@ -8,8 +9,8 @@ from prepare import data, keys
 from predict import contacts
 
 
-def read_answer(suffix):
-    path = Path(__file__).with_name(f'answer{suffix}.csv')
+def read_answer(suffix, folder):
+    path = folder / f'answer{suffix}.csv'
     if not suffix:
         assert path.stat().st_size <= 5_000_000, 'Файл для Stepik больше 5 МБ'
     rows = pl.read_csv(path, infer_schema=False).fill_null('')
@@ -22,9 +23,9 @@ def read_answer(suffix):
     return rows, req
 
 
-def check():
-    public, _ = read_answer('')
-    extra, req = read_answer('_extra')
+def check(folder):
+    public, _ = read_answer('', folder)
+    extra, req = read_answer('_extra', folder)
     assert public.join(extra, on=['request_id', 'item_ids'], how='anti').is_empty()
     catalog = pl.read_parquet(data / 'catalog.parquet', columns=['item_id'] + keys)
     anchors = req.join(catalog, left_on='anchor_item_id', right_on='item_id', how='left', maintain_order='left')
@@ -60,4 +61,6 @@ def check():
 
 
 if __name__ == '__main__':
-    check()
+    parser = ArgumentParser()
+    parser.add_argument("folder", type=Path, nargs="?", default=Path("output"))
+    check(parser.parse_args().folder)
