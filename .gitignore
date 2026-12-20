@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+data/
+work/
+*.zip
+*.csv
+!answer_extra.csv
+*.parquet
+catboost_info/
