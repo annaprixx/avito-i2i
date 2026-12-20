@@ -25,7 +25,13 @@ names = [
     'near_chats', 'near_likes', 'from_chats', 'from_likes', 'closest_chat',
     'my_position', 'my_gap', 'my_recent_views', 'my_view_span', 'city_chats',
     'city_likes', 'since_chat', 'anchor_gap', 'near_share', 'last_other',
-    'recent_pairs', 'fresh_chats'
+    'recent_pairs', 'fresh_chats',
+    'graph', 'graph_fresh', 'graph_squared', 'graph_short', 'graph_chats', 'graph_likes',
+    'common_count', 'most_common', 'strongest', 'several', 'shared_today', 'chat_today',
+    'affinity', 'coverage', 'graph_rate', 'my_type', 'my_town', 'before_mine',
+    'casual_visits', 'buyers', 'rare_chat', 'only_chat', 'long_view', 'people_day',
+    'people_6h', 'returns', 'buyers_day', 'chat_per_buyer', 'buyer_share', 'return_share',
+    'new_people', 'recent_buyers', 'my_view_rate', 'i2i_rank', 'chat_rank', 'rate_rank'
 ]
 n_features = len(names)
 
@@ -44,7 +50,7 @@ def local_queries(user, item, time, event, cut, n_users):
     return buyers, anchor[buyers]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def make_pairs(user, item, time, event, city, cut, n_users, n_items):
     # Одна запись на пару покупатель — объявление. Сначала свежие пары.
     start = np.zeros(n_users + 1, np.int32)
@@ -155,59 +161,64 @@ def popular(stats, active, place, n_places):
     return top, rank, score
 
 
+
 @njit(cache=True)
-def neighbors(u, a, start, ids, pair, offset, rows, weight, source, touched):
-    # Ищем людей с общими интересами. Редкие совпадения ценнее.
+def interest(p):
+    return 1.0 + 1.8 * (p[2] > 0) + 2.8 * (p[3] > 0) + 0.25 * min(p[4], 4)
+
+
+@njit(cache=True)
+def neighbors(u, a, start, ids, pair, offset, rows, weight, source,
+              touched, shared, seed, rarity, activity):
+    # Кроме последних просмотров, берём и более старые сохранения и контакты.
     n = 0
-    seeds = 0
-    for j in range(start[u] - 1, min(start[u] + 30, start[u + 1])):
+    used = 0
+    for j in range(start[u] - 1, min(start[u] + 240, start[u + 1])):
         if j < start[u]:
             i = a
-            age = 0
-            strength = 1.6
+            strength = 1.8
         else:
             i = ids[j]
             if i == a:
                 continue
-            age = pair[j, 0]
-            strength = (1 + (pair[j, 2] > 0) + (pair[j, 3] > 0)) / (1 + age / (3 * day))
-        if seeds >= 14 and pair[j, 2] == 0 and pair[j, 3] == 0:
-            continue
-        if seeds >= 22:
-            break
-        seeds += 1
+            if used >= 35 and pair[j, 2] == 0 and pair[j, 3] == 0:
+                continue
+            if used >= 65:
+                break
+            strength = interest(pair[j]) / (1 + pair[j, 0] / (5 * day))
+        used += 1
         left, right = offset[i], offset[i + 1]
-        base = strength / (3 + right - left) ** 0.38
+        seed[i] = strength * rarity[i]
         for k in range(left, right):
             v, p = rows[k, 0], rows[k, 1]
             if v == u:
                 continue
-            if weight[v] == 0:
+            if shared[v] == 0:
                 touched[n] = v
                 n += 1
                 source[v] = p
-            val = base * (1 + 0.4 * (pair[p, 2] > 0) + 0.7 * (pair[p, 3] > 0))
-            weight[v] += val / (1 + pair[p, 0] / (5 * day))
+            shared[v] += 1
+            weight[v] += seed[i] * interest(pair[p]) / (1 + pair[p, 0] / week)
     for k in range(n):
         v = touched[k]
-        weight[v] /= (4 + start[v+1] - start[v]) ** 0.45
+        weight[v] *= activity[v]
     return n
 
 
 @njit(cache=True)
-def related(a, start, ids, pair, weight, source, users, scores, touched, personal):
+def related(a, start, ids, pair, weight, source, users, scores, touched,
+            personal, shared, seed, activity):
     n = 0
-    # Смотрим действия ближайших соседей около общего просмотра.
     for u in users:
         p = source[u]
-        shared = pair[p, 0]
+        when = pair[p, 0]
         anchor = ids[p] == a
         w = weight[u]
         own = personal[ids[p]]
         from_chat = own >= 0 and pair[own, 3] > 0
         from_like = own >= 0 and pair[own, 2] > 0
-        left = max(start[u], p - 36)
-        right = min(start[u + 1], p + 30)
+        left = max(start[u], p - 54)
+        right = min(start[u + 1], p + 42)
         for j in range(left, right):
             i = ids[j]
             if i == a:
@@ -219,15 +230,15 @@ def related(a, start, ids, pair, weight, source, users, scores, touched, persona
                 s[10] = 100 * day
                 s[11] = 100 * day
             age = pair[j, 0]
-            gap = abs(shared - age)
+            gap = abs(when - age)
             close = 1 / (1 + gap / 1800) ** 0.6
             chat = pair[j, 3] > 0
             like = pair[j, 2] > 0
             s[0] += 1
             s[1] += anchor
             s[2] += close
-            s[3] += (age < shared) * close
-            s[4] += chat and age < shared
+            s[3] += (age < when) * close
+            s[4] += chat and age < when
             s[5] += w * (0.25 + close) * (1 + like + 3 * chat)
             s[6] = max(s[6], w)
             s[7] += like
@@ -243,16 +254,65 @@ def related(a, start, ids, pair, weight, source, users, scores, touched, persona
             s[18] += age <= 21600
             s[19] += chat and age <= day
             s[12] = max(s[12], w * close * (1 + like + 3 * chat))
+
+            # При оценке товара вычитаем его собственный вклад в сходство.
+            count = shared[u] - (seed[i] > 0)
+            if count <= 0:
+                continue
+            match = max(0.0, w - seed[i] * interest(pair[j]) * activity[u] / (1 + age / week))
+            recent = 1 / (1 + age / (3 * day))
+            gain = match * interest(pair[j])
+            s[20] += gain
+            s[21] += gain * recent
+            s[22] += gain * match
+            s[23] += gain * activity[u]
+            s[24] += match * chat
+            s[25] += match * like
+            s[26] += count
+            s[27] = max(s[27], count)
+            s[28] = max(s[28], gain)
+            s[29] += count >= 3
+            s[30] += match * (age <= 21600)
+            s[31] += gain * recent * chat
     return n
 
 
 @njit(cache=True)
+def audience(start, ids, pair, n_items):
+    # Письмо от человека, который пишет редко, и от активного покупателя.
+    info = np.zeros((n_items, 9), np.float32)
+    for u in range(len(start) - 1):
+        left, right = start[u], start[u+1]
+        chats = 0
+        for j in range(left, right):
+            chats += pair[j, 3] > 0
+        for j in range(left, right):
+            z = info[ids[j]]
+            p = pair[j]
+            z[0] += 1 / (right - left)
+            z[1] += chats > 0
+            z[2] += (p[3] > 0) / (chats + 1)
+            z[3] += (p[3] > 0) and chats == 1
+            z[4] += p[7] >= 15 and p[7] < 600
+            z[5] += p[0] <= day
+            z[6] += p[0] <= 21600
+            z[7] += p[4] > 1
+            z[8] += p[0] <= day and chats > 0
+    return info
+
+
+@njit(cache=True, nogil=True)
 def build(buyers, anchors, start, ids, pair, stats, place, active,
           n_places, category, region, block_start, block_ids):
     blocked = np.full(len(stats), -1, np.int32)
     offset, rows = index_items(start, ids, pair, len(stats))
     top, rank, pop = popular(stats, active, place, n_places)
-    scores = np.zeros((len(stats), 20), np.float32)
+    info = audience(start, ids, pair, len(stats))
+    scores = np.zeros((len(stats), 32), np.float32)
+    shared = np.zeros(len(start), np.int32)
+    seed = np.zeros(len(stats), np.float32)
+    rarity = (3.0 + stats[:, 3]) ** -0.46
+    activity = (5.0 + start[1:] - start[:-1]) ** -0.55
     weights = np.zeros(len(start), np.float32)
     source = np.empty(len(start), np.int32)
     people = np.empty(len(start), np.int32)
@@ -284,22 +344,26 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
                 if since_chat == 0 or pair[j, 3] < since_chat:
                     since_chat = pair[j, 3]
 
-        n = neighbors(u, a, start, ids, pair, offset, rows, weights, source, people)
+        n = neighbors(u, a, start, ids, pair, offset, rows, weights, source, people,
+                      shared, seed, rarity, activity)
         users = people[:n]
-        if n > 130:
-            best = np.argpartition(weights[users], n - 130)[-130:]
+        if n > 300:
+            best = np.argpartition(weights[users], n - 300)[-300:]
             users = users[best]
-        count = related(a, start, ids, pair, weights, source, users, scores, touched, personal)
+        count = related(a, start, ids, pair, weights, source, users, scores, touched,
+                        personal, shared, seed, activity)
         for k in range(n):
             weights[people[k]] = 0
+            shared[people[k]] = 0
+        seed[a] = 0
 
         # Смешиваем свои просмотры, связи между товарами и популярное рядом.
         size = 0
         for k in range(count):
             i = touched[k]
             s = scores[i]
-            value = (s[5] + 0.02 * s[2] + 0.03 * s[8]) / (5 + stats[i, 3]) ** 0.23
-            priority[i] = value + 0.02 * s[19] + 1e-6
+            value = s[5] * 0.25 + 0.02 * s[2] + 0.04 * s[8] + s[21] + 0.3 * s[20]
+            priority[i] = value / (5 + stats[i, 3]) ** 0.34 + 0.025 * s[19] + 1e-6
             pool[size] = i
             size += 1
         for j in range(left, right):
@@ -307,7 +371,7 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
             if priority[i] == 0:
                 pool[size] = i
                 size += 1
-            priority[i] += (1 + 3 * (pair[j, 2] > 0)) / (1 + pair[j, 0] / (2 * day))
+            priority[i] += 0.85 * interest(pair[j]) / (1 + pair[j, 0] / (1.5 * day))
         for t in range(2):
             loc = place[a] if t == 0 else n_places
             for k in range(limit):
@@ -394,12 +458,39 @@ def build(buyers, anchors, start, ids, pair, stats, place, active,
             x[79] = g[2] / (1 + s[3])
             x[80] = s[21] if s[20] == u + 1 else s[19]
             x[81:83] = g[18:20]
+            x[83:95] = g[20:32]
+            x[95] = g[21] * rarity[i]
+            x[96] = g[26] / (s[3] + 2)
+            x[97] = g[24] / (g[20] + 0.25)
+            x[98] = g[20] / (s[3] + 3)
+            x[99] = (city_chats[place[i]] + 0.25) / (chats + 1)
+            x[100] = s[0] - x[23] if p >= 0 else 0
+            z = info[i]
+            x[101:110] = z
+            x[110] = (s[5] + 0.2) / (z[1] + 3)
+            x[111] = (z[1] + 1) / (s[3] + 5)
+            x[112] = (z[7] + 1) / (s[3] + 8)
+            x[113] = (z[6] + 1) / (z[5] + 4)
+            x[114] = (z[8] + 1) / (z[5] + 6)
+            x[115] = x[20] / (s[2] + 1)
+
+        # Место кандидата среди вариантов для того же запроса.
+        for col in range(3):
+            key = (95, 87, 110)[col]
+            order = np.argsort(-features[row, :len(items), key])
+            rank_pos = 0
+            for k in range(len(order)):
+                v = features[row, order[k], key]
+                if k == 0 or v != features[row, order[k-1], key]:
+                    rank_pos = k + 1
+                features[row, order[k], 116+col] = rank_pos
 
         for k in range(good):
             priority[pool[k]] = 0
         for k in range(count):
             scores[touched[k], :] = 0
         for j in range(left, right):
+            seed[ids[j]] = 0
             personal[ids[j]] = -1
             cities[place[ids[j]]] = 0
             city_chats[place[ids[j]]] = 0

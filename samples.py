@@ -1,13 +1,11 @@
 """Временные срезы для обучения и получения ответов."""
 import time
-from pathlib import Path
 
 import numpy as np
 import polars as pl
-from polars import col
 
-from prepare import work, data, day
-from features import make_pairs, build, labels, local_queries, names, limit
+from prepare import work, day
+from features import make_pairs, build, labels, local_queries
 
 
 def encode(values):
@@ -76,8 +74,8 @@ def categories():
     return sorted(int(p.stem.split('_')[1]) for p in paths)
 
 
-def training_data(days=(1, 2, 3, 5, 7, 9), cats=None):
-    folder = work / 'recent'
+def training_data(days=(1, 2, 3, 4, 5, 7, 9, 12), cats=None):
+    folder = work / 'graph'
     folder.mkdir(exist_ok=True)
     begin = time.time()
     for category, cat in enumerate(categories()):

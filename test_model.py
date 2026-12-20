@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 import polars as pl
 
-from features import day, labels, local_queries, make_pairs
+from features import day, labels, local_queries, make_pairs, names
 from predict import recommend
 from train import ndcg
 
@@ -42,6 +42,24 @@ class TestModel(unittest.TestCase):
         self.assertEqual(items[found[found >= 0]].tolist(), [-5])
         found, _, _ = recommend(h, catalog.head(3), q, 0, 0)
         self.assertTrue((found == -1).all())
+
+    def test_graph(self):
+        # У второго покупателя единственное совпадение с первым по товару 12.
+        # При оценке самого товара 12 это совпадение учитывать нельзя.
+        h = pl.DataFrame({
+            'user_id': [1, 1, 2, 2], 'item_id': [11, 12, 12, 13],
+            'location_id': [1] * 4, 'time': [-1, -2, -4, -2],
+            'event': [0, 0, 0, 2]
+        }).cast(pl.Int32).with_columns(pl.col('event').cast(pl.Int8))
+        catalog = pl.DataFrame({'item_id': [11, 12, 13], 'location_id': [1]*3}).cast(pl.Int32)
+        q = pl.DataFrame({'user_id': [1], 'anchor_item_id': [11], 'sent': [[]]},
+                         schema={'user_id': pl.Int32, 'anchor_item_id': pl.Int32,
+                                 'sent': pl.List(pl.Int32)})
+        found, x, items = recommend(h, catalog, q, 0, 0)
+        values = {items[i]: row for i, row in zip(found[0], x[0]) if i >= 0}
+        self.assertEqual(values[12][names.index('graph')], 0)
+        self.assertGreater(values[13][names.index('graph_chats')], 0)
+        self.assertEqual(values[13][names.index('i2i_rank')], 1)
 
     def test_metric(self):
         score = np.arange(10, 0, -1).reshape(1, 10)

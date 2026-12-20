@@ -9,7 +9,7 @@ from predict import contacts
 
 
 def read_answer(suffix):
-    path = Path(f'answer{suffix}.csv')
+    path = Path(__file__).with_name(f'answer{suffix}.csv')
     if not suffix:
         assert path.stat().st_size <= 5_000_000, 'Файл для Stepik больше 5 МБ'
     rows = pl.read_csv(path, infer_schema=False).fill_null('')
